@@ -27,6 +27,7 @@ Ingestion (Python)  →  Bronze (raw, Auto Loader)  →  Silver (standardized, v
 * Databricks Workflows orchestration
 * Declarative Automation Bundle with `dev` and `prod` targets
 * CI/CD via GitHub Actions: lint, unit tests, bundle validation, approval-gated production deploys
+*also we will have the feature branch to add the features
 
 ## Status
 
