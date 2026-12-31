@@ -9,6 +9,10 @@ dependencies = [
     #
     # LIMITATION: for pipelines, dependencies are cached during development;
     # add dependencies to the 'environment' section of your pipeline.yml file instead
+    #
+    # Ingestion runs as plain-Python wheel tasks (not in the pipeline), so
+    # requests is a real runtime dependency of the wheel.
+    "requests",
 ]
 
 [dependency-groups]
@@ -22,6 +26,8 @@ dev = [
 
 [project.scripts]
 main = "banksentinel_etl.main:main"
+fdic_financials = "banksentinel_etl.ingestion.fdic_financials:main"
+landing_validation = "banksentinel_etl.ingestion.landing_validation:main"
 
 [build-system]
 requires = ["hatchling"]
