@@ -43,3 +43,6 @@ packages = ["src/banksentinel_etl"]
 
 [tool.ruff]
 line-length = 120
+
+[tool.databricks.environment]
+environment_version = '6'
