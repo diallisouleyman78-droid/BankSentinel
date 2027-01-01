@@ -127,6 +127,56 @@ class ConnectionReset(requests.exceptions.ConnectionError):
     must catch, retry, and eventually quarantine."""
 
 
+# ---------------------------------------------------------------------------
+# Treasury helpers (treasury_avg_interest_rates contract)
+# ---------------------------------------------------------------------------
+
+
+def treasury_record(
+    record_date: str,
+    security_type: str,
+    security: str,
+    rate: str,
+) -> dict:
+    """One avg_interest_rates record — every field a string, exactly as the
+    Fiscal Data API delivers it (contract section 3)."""
+    return {
+        "record_date": record_date,
+        "security_type_desc": security_type,
+        "security_desc": security,
+        "avg_interest_rate_amt": rate,
+        "src_line_nbr": "1",
+        "record_fiscal_year": "2027",
+        "record_fiscal_quarter": "1",
+        "record_calendar_year": "2026",
+        "record_calendar_quarter": "4",
+        "record_calendar_month": "11",
+        "record_calendar_day": "30",
+    }
+
+
+def treasury_envelope(records: list, total_count: int | None = None) -> dict:
+    """A valid Fiscal Data v2 envelope: data + meta.total-count (contract
+    section 9). Mirrors the live probe shape."""
+    return {
+        "data": records,
+        "meta": {
+            "count": len(records),
+            "labels": [],
+            "dataTypes": {},
+            "dataFormats": {},
+            "total-count": total_count if total_count is not None else len(records),
+            "total-pages": 1,
+        },
+        "links": {"self": "", "first": "", "prev": None, "next": None, "last": ""},
+    }
+
+
+def treasury_ok(records: list, total_count: int | None = None) -> FakeResponse:
+    """A valid 200 Fiscal Data v2 page."""
+    return FakeResponse(200, treasury_envelope(records, total_count))
+
+
 @pytest.fixture
 def sleep_log(monkeypatch):
     """Capture every time.sleep call instead of actually sleeping."""
@@ -174,6 +224,27 @@ def fake_fred_client():
             session=session,
             envelope_rule=FRED_ENVELOPE,
             format_param="file_type",
+            inter_page_delay_seconds=0.0,
+        )
+        return client, session
+
+    return make
+
+
+@pytest.fixture
+def fake_treasury_client():
+    """Factory: Treasury-configured ApiClient (explicit format param +
+    data/meta.total-count envelope rule, NO api key) over a FakeSession
+    with no pacing delay."""
+    from banksentinel_etl.ingestion.common import ApiClient, TREASURY_ENVELOPE
+
+    def make(items=()):
+        session = FakeSession(items)
+        client = ApiClient(
+            "https://api.fiscaldata.treasury.gov/services/api/fiscal_service",
+            session=session,
+            envelope_rule=TREASURY_ENVELOPE,
+            format_param="format",
             inter_page_delay_seconds=0.0,
         )
         return client, session
