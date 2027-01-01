@@ -40,12 +40,22 @@ resources:
             package_name: banksentinel_etl
             entry_point: fred_ingest
 
+        # Treasury Average Interest Rates (Fiscal Data API v2) — runs in
+        # PARALLEL with the FDIC and FRED fetchers. Open API: no API key, so
+        # no secret-backed environment entry is needed.
+        - task_key: treasury_avg_interest_rates_ingest
+          environment_key: default
+          python_wheel_task:
+            package_name: banksentinel_etl
+            entry_point: treasury_avg_interest_rates
+
         # Gate: the latest landed run per source must be complete and valid,
         # otherwise this task fails and stops the job.
         - task_key: landing_validation
           depends_on:
             - task_key: fdic_financials_ingest
             - task_key: fred_ingest
+            - task_key: treasury_avg_interest_rates_ingest
           environment_key: default
           python_wheel_task:
             package_name: banksentinel_etl

@@ -28,6 +28,7 @@ dev = [
 main = "banksentinel_etl.main:main"
 fdic_financials = "banksentinel_etl.ingestion.fdic_financials:main"
 fred_ingest = "banksentinel_etl.ingestion.fred:main"
+treasury_avg_interest_rates = "banksentinel_etl.ingestion.treasury_avg_interest_rates:main"
 landing_validation = "banksentinel_etl.ingestion.landing_validation:main"
 
 [build-system]
