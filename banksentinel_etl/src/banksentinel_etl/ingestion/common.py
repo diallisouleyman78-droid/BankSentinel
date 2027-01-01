@@ -40,6 +40,57 @@ QUARANTINE_BODY_LIMIT = 8192
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 
 
+@dataclass(frozen=True)
+class EnvelopeRule:
+    """Per-source response envelope shape (contract section 9).
+
+    `list_key` is the top-level key holding the records; `total_path` is the
+    key path to the total record count that drives pagination;
+    `required_keys` are additional top-level keys that must be present.
+    """
+
+    list_key: str
+    total_path: tuple[str, ...]
+    required_keys: tuple[str, ...] = ()
+
+    def total_of(self, envelope: dict) -> Optional[int]:
+        """Walk total_path; return None when it does not resolve to an int."""
+        node = envelope
+        for key in self.total_path:
+            if not isinstance(node, dict) or key not in node:
+                return None
+            node = node[key]
+        if isinstance(node, int) and not isinstance(node, bool):
+            return node
+        return None
+
+    def shape_ok(self, body) -> bool:
+        """True when a parsed 200 body matches this source's envelope.
+
+        An empty total_path means the endpoint has no count field (FRED
+        /series metadata): the list key alone decides the shape.
+        """
+        if not isinstance(body, dict):
+            return False
+        if not isinstance(body.get(self.list_key), list):
+            return False
+        if any(key not in body for key in self.required_keys):
+            return False
+        if not self.total_path:
+            return True
+        return self.total_of(body) is not None
+
+
+# FDIC /financials: {"data": [...], "meta": {"total": N}}
+FDIC_ENVELOPE = EnvelopeRule(list_key="data", total_path=("meta", "total"), required_keys=("meta",))
+
+# FRED /series/observations: {"observations": [...], "count": N, ...}
+FRED_ENVELOPE = EnvelopeRule(list_key="observations", total_path=("count",), required_keys=("count",))
+
+# FRED /series (per-series metadata): {"seriess": [...]} — no count field.
+FRED_META_ENVELOPE = EnvelopeRule(list_key="seriess", total_path=())
+
+
 def utc_now_iso() -> str:
     """Current UTC time as ISO-8601, second precision, +00:00 suffix."""
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
@@ -50,25 +101,30 @@ class FetchResult:
     """Outcome of one HTTP request: either a valid envelope or a quarantine.
 
     Exactly one of `envelope` (ok) / `quarantine` (not ok) is populated.
-    `envelope` is the parsed FDIC response body: {"data": [...], "meta": {...}}.
+    `envelope` is the parsed response body shaped by `rule`
+    (FDIC: {"data": [...], "meta": {...}}; FRED: {"observations": [...], ...}).
     """
 
     ok: bool
     status_code: Optional[int]
     envelope: Optional[dict]
     quarantine: Optional[dict]
+    rule: EnvelopeRule = FDIC_ENVELOPE
 
     @property
     def data(self) -> list:
         if not self.ok:
             raise ValueError("data is only available on a successful fetch")
-        return self.envelope["data"]
+        return self.envelope[self.rule.list_key]
 
     @property
     def total(self) -> int:
         if not self.ok:
             raise ValueError("total is only available on a successful fetch")
-        return self.envelope["meta"]["total"]
+        total = self.rule.total_of(self.envelope)
+        if total is None:
+            raise ValueError("envelope does not carry a usable total")
+        return total
 
 
 class ApiClient:
@@ -86,6 +142,8 @@ class ApiClient:
         timeout_seconds: float = 30.0,
         inter_page_delay_seconds: float = 1.0,
         session: Optional[requests.Session] = None,
+        envelope_rule: Optional[EnvelopeRule] = None,
+        format_param: str = "format",
     ):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
@@ -93,6 +151,12 @@ class ApiClient:
         self.timeout_seconds = timeout_seconds
         self.inter_page_delay_seconds = inter_page_delay_seconds
         self.session = session if session is not None else requests.Session()
+        # Envelope shape used by the validation gate (contract section 9).
+        # Default keeps FDIC behavior; fred passes FRED_ENVELOPE + file_type.
+        self.envelope_rule = envelope_rule if envelope_rule is not None else FDIC_ENVELOPE
+        # Name of the explicit format query parameter: 'format' (FDIC) vs
+        # 'file_type' (FRED — XML is its default, JSON is opt-in).
+        self.format_param = format_param
 
     # -- helpers ---------------------------------------------------------
 
@@ -102,7 +166,8 @@ class ApiClient:
     def _base_params(self, params: Optional[dict]) -> dict:
         query = dict(params or {})
         # Contract: format is ALWAYS explicit; never rely on Accept headers.
-        query.setdefault("format", "json")
+        # FRED names this parameter 'file_type' (XML is its default).
+        query.setdefault(self.format_param, "json")
         if self.api_key:
             # Optional Data.gov key slot: config-only when FDIC enforces it.
             query["api_key"] = self.api_key
@@ -199,7 +264,7 @@ class ApiClient:
                             exception=exc,
                         ),
                     )
-                if not isinstance(body.get("data"), list) or not isinstance(body.get("meta"), dict):
+                if not self.envelope_rule.shape_ok(body):
                     return FetchResult(
                         ok=False,
                         status_code=status,
@@ -213,7 +278,13 @@ class ApiClient:
                             body=response.text,
                         ),
                     )
-                return FetchResult(ok=True, status_code=200, envelope=body, quarantine=None)
+                return FetchResult(
+                    ok=True,
+                    status_code=200,
+                    envelope=body,
+                    quarantine=None,
+                    rule=self.envelope_rule,
+                )
 
             if status in RETRYABLE_STATUS:
                 if attempt == self.max_attempts:
@@ -291,8 +362,13 @@ class LandingRun:
         )
         self.quarantine_dir = self.run_dir / "_quarantine"
 
-    def page_path(self, n: int) -> Path:
-        return self.run_dir / f"part-{n:05d}.json"
+    def page_path(self, n: int, sub: str = "") -> Path:
+        """Path of page n; `sub` places pages in a subdirectory
+        (fred_macro: series=<ID>/ — page numbering restarts per sub)."""
+        name = f"part-{n:05d}.json"
+        if sub:
+            return self.run_dir / sub / name
+        return self.run_dir / name
 
     @staticmethod
     def _atomic_write(path: Path, text: str) -> Path:
@@ -303,9 +379,9 @@ class LandingRun:
         tmp.replace(path)
         return path
 
-    def write_page(self, n: int, envelope: dict) -> Path:
+    def write_page(self, n: int, envelope: dict, sub: str = "") -> Path:
         """Land one page: the raw response envelope, exactly as received."""
-        return self._atomic_write(self.page_path(n), json.dumps(envelope))
+        return self._atomic_write(self.page_path(n, sub), json.dumps(envelope))
 
     def write_quarantine(self, name: str, record: dict) -> Path:
         """Land a quarantine record beside the run it belongs to."""
@@ -313,9 +389,9 @@ class LandingRun:
             self.quarantine_dir / f"{name}.json", json.dumps(record, indent=2)
         )
 
-    def verify_page(self, n: int) -> bool:
+    def verify_page(self, n: int, sub: str = "") -> bool:
         """A page is verified when it exists, is non-empty, and parses as JSON."""
-        path = self.page_path(n)
+        path = self.page_path(n, sub)
         try:
             if not path.is_file() or path.stat().st_size == 0:
                 return False

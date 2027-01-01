@@ -27,6 +27,7 @@ dev = [
 [project.scripts]
 main = "banksentinel_etl.main:main"
 fdic_financials = "banksentinel_etl.ingestion.fdic_financials:main"
+fred_ingest = "banksentinel_etl.ingestion.fred:main"
 landing_validation = "banksentinel_etl.ingestion.landing_validation:main"
 
 [build-system]

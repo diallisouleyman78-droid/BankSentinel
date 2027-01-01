@@ -30,15 +30,35 @@ resources:
             package_name: banksentinel_etl
             entry_point: fdic_financials
 
+        # FRED macro series — runs in PARALLEL with the FDIC task (no
+        # depends_on between the fetchers). API key arrives via a job-level
+        # environment-variables entry backed by a Databricks secret.
+        - task_key: fred_ingest
+          environment_key: default
+          environment_variables_key: fred_secrets
+          python_wheel_task:
+            package_name: banksentinel_etl
+            entry_point: fred_ingest
+
         # Gate: the latest landed run per source must be complete and valid,
         # otherwise this task fails and stops the job.
         - task_key: landing_validation
           depends_on:
             - task_key: fdic_financials_ingest
+            - task_key: fred_ingest
           environment_key: default
           python_wheel_task:
             package_name: banksentinel_etl
             entry_point: landing_validation
+
+      # Secret-backed env vars for the FRED task: the resolved value reaches
+      # the task process as BANKSCOPE_FRED_API_KEY; the job settings retain
+      # only the reference, never the key itself.
+      environment_variables:
+        - environment_variables_key: fred_secrets
+          spec:
+            variables:
+              BANKSCOPE_FRED_API_KEY: "{{secrets/banksentinel/fred_api_key}}"
 
       environments:
         - environment_key: default

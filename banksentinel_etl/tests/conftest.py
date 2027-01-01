@@ -78,6 +78,50 @@ def ok(offset: int = 0, count: int = 1, total: int | None = None) -> FakeRespons
     return FakeResponse(200, envelope(offset, count, total))
 
 
+# ---------------------------------------------------------------------------
+# FRED helpers (fred_macro contract)
+# ---------------------------------------------------------------------------
+
+
+def fred_observation(date_: str, value: str) -> dict:
+    """One FRED observation record — values are strings; '.' means missing."""
+    return {"date": date_, "value": value, "realtime_start": "2026-12-12", "realtime_end": "2026-12-12"}
+
+
+def fred_envelope(observations: list, count: int | None = None) -> dict:
+    """A valid FRED /series/observations envelope (contract section 9)."""
+    return {
+        "count": count if count is not None else len(observations),
+        "limit": 1000,
+        "offset": 0,
+        "observations": observations,
+    }
+
+
+def fred_ok(observations: list, count: int | None = None) -> FakeResponse:
+    """A valid 200 FRED observations page."""
+    return FakeResponse(200, fred_envelope(observations, count))
+
+
+def fred_meta_ok(series_id: str = "GDPC1") -> FakeResponse:
+    """A valid 200 FRED /series metadata response: {"seriess": [...]} —
+    deliberately NOT observations/count shaped (it needs its own rule)."""
+    return FakeResponse(
+        200,
+        {
+            "seriess": [
+                {
+                    "id": series_id,
+                    "title": f"{series_id} title",
+                    "units": "Units",
+                    "frequency": "Monthly",
+                    "seasonal_adjustment": "Seasonally Adjusted",
+                }
+            ]
+        },
+    )
+
+
 class ConnectionReset(requests.exceptions.ConnectionError):
     """Raised inside FakeSession to mimic a real network error the client
     must catch, retry, and eventually quarantine."""
@@ -109,6 +153,27 @@ def fake_client():
         client = ApiClient(
             "https://fake.test",
             session=session,
+            inter_page_delay_seconds=0.0,
+        )
+        return client, session
+
+    return make
+
+
+@pytest.fixture
+def fake_fred_client():
+    """Factory: FRED-configured ApiClient (file_type + observations/count
+    envelope rule) over a FakeSession with no pacing delay."""
+    from banksentinel_etl.ingestion.common import ApiClient, FRED_ENVELOPE
+
+    def make(items=()):
+        session = FakeSession(items)
+        client = ApiClient(
+            "https://api.stlouisfed.org/fred",
+            api_key="test-key",
+            session=session,
+            envelope_rule=FRED_ENVELOPE,
+            format_param="file_type",
             inter_page_delay_seconds=0.0,
         )
         return client, session
