@@ -86,7 +86,9 @@ def validate_run(run_dir: Path) -> list[str]:
         except ValueError:
             problems.append(f"listed file does not parse as JSON: {file_name}")
 
-    on_disk = sorted(run_dir.glob("part-*.json"))
+    # Recursive: fred_macro lands pages under series=<ID>/ subdirectories;
+    # fdic_financials pages sit at the run root — both are matched.
+    on_disk = sorted(run_dir.glob("**/part-*.json"))
     if len(on_disk) != manifest["page_count"]:
         problems.append(
             f"{len(on_disk)} part-*.json files on disk but manifest page_count is "
