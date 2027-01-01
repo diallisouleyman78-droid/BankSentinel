@@ -90,6 +90,12 @@ FRED_ENVELOPE = EnvelopeRule(list_key="observations", total_path=("count",), req
 # FRED /series (per-series metadata): {"seriess": [...]} — no count field.
 FRED_META_ENVELOPE = EnvelopeRule(list_key="seriess", total_path=())
 
+# Treasury Fiscal Data v2: {"data": [...], "meta": {"total-count": N, ...}}
+# Same shape family as FDIC but the count lives under a hyphenated meta key.
+TREASURY_ENVELOPE = EnvelopeRule(
+    list_key="data", total_path=("meta", "total-count"), required_keys=("meta",)
+)
+
 
 def utc_now_iso() -> str:
     """Current UTC time as ISO-8601, second precision, +00:00 suffix."""
@@ -462,4 +468,41 @@ def paginate(
         if not data or offset >= result.total:
             return
 
+        time.sleep(client.inter_page_delay_seconds)
+
+
+def paginate_numbered(
+    client: ApiClient,
+    path: str,
+    params: Optional[dict],
+    page_size: int,
+) -> Iterator[FetchResult]:
+    """Yield one FetchResult per page for page-number APIs (Fiscal Data v2).
+
+    Contract section 4 of treasury_avg_interest_rates: advance
+    page[number] (1-based) by exactly 1; stop when cumulative rows landed
+    reach meta.total-count or a page comes back empty. Never stop merely
+    because a page came back short. A non-ok result is yielded once, then
+    the walk stops (the caller quarantines it and writes the manifest).
+    """
+    number = 1
+    landed = 0
+    while True:
+        query = dict(params or {})
+        query["page[size]"] = page_size
+        query["page[number]"] = number
+
+        result = client.get(path, query)
+        yield result
+
+        if not result.ok:
+            return
+
+        data = result.data
+        landed += len(data)
+
+        if not data or landed >= result.total:
+            return
+
+        number += 1
         time.sleep(client.inter_page_delay_seconds)
